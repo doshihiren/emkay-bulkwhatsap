@@ -495,6 +495,20 @@ app.get(
 ensureBroadcastStatusFile();
 
 
+// Preserve Meta's explanation when the API cannot deliver the original message.
+function describeUnsupportedMessage(msg) {
+  const error = Array.isArray(msg.errors) ? msg.errors[0] || {} : {};
+  const clean = value => typeof value === "string" || typeof value === "number"
+    ? String(value).replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  const subtype = clean(msg.unsupported?.type || msg.unknown?.type);
+  const code = clean(error.code);
+  const details = clean(error.error_data?.details || error.details || error.message || error.title);
+  const info = [subtype && "Type: " + subtype, code && "Meta error: " + code, details].filter(Boolean);
+  return "Unsupported WhatsApp message. Original content not provided by WhatsApp." +
+    (info.length ? "\n" + info.join(" | ") : "") +
+    "\nAsk the customer to resend as a text message, image or document.";
+}
+
 // ── Webhook ──
 app.get("/webhook", (req,res) => {
   if (req.query["hub.mode"]==="subscribe"&&req.query["hub.verify_token"]===VERIFY_TOKEN) {
@@ -533,8 +547,10 @@ app.post("/webhook", async (req,res) => {
 
     const msg=msgs[0], phone=msg.from;
     let text="", intId=null;
+    const isUnsupported = ["unsupported", "unknown"].includes(msg.type);
     console.log("MSG TYPE:", msg.type);
-    if (msg.type==="text") text=msg.text?.body||"";
+    if (isUnsupported) text=describeUnsupportedMessage(msg);
+    else if (msg.type==="text") text=msg.text?.body||"";
     else if (msg.type==="button") { text=msg.button?.text||""; intId=msg.button?.payload||""; }
     else if (msg.type==="interactive") {
       if (msg.interactive?.type==="button_reply") { intId=msg.interactive.button_reply?.id; text=msg.interactive.button_reply?.title||""; }
@@ -646,7 +662,8 @@ app.post("/webhook", async (req,res) => {
     console.log("[INCOMING]", phone, "=>", name, "|", text);
 
     logMsg(phone, text, intId, msg.type, name);
-    await handle(phone, text, intId, msg);
+    // Do not treat an unsupported notification as a bot command or send an automatic reply.
+    if (!isUnsupported) await handle(phone, text, intId, msg);
   } catch(e) { console.error("Webhook err:", e.message); }
 });
 

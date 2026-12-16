@@ -1094,6 +1094,18 @@ async function loadAudienceList(){
 }
 
 // ── DASHBOARD ──
+// Old records may contain an empty text field for unsupported/unknown messages.
+function isUnsupportedMessage(m){
+  return [m.msgType,m.type].some(type=>['unsupported','unknown'].includes(String(type||'').toLowerCase()));
+}
+function messageDisplayText(m, fallback='[message]'){
+  const text=String(m.text||m.intId||'').trim();
+  if(isUnsupportedMessage(m)&&(!text||text==='[message]'||text==='—')){
+    return 'Unsupported WhatsApp message. Original content not provided by WhatsApp. Ask the customer to resend as text, image or document.';
+  }
+  return text||fallback;
+}
+
 function updateDashboard(){
   const today=Math.floor(Date.now()/1000)-86400;
   document.getElementById('s-total').textContent=allMsgs.length;
@@ -1111,7 +1123,7 @@ function updateDashboard(){
       return '<div class="activity-item" style="cursor:pointer" onclick="showPage(\'inbox\');setTimeout(function(){openChat(\''+m.phone+'\')},300)">'
         +'<div class="act-avatar">'+name[0]+'</div>'
         +'<div class="act-body"><div class="act-name">'+name+'</div>'
-        +'<div class="act-msg">'+(m.text||m.intId||'—')+'</div></div>'
+        +'<div class="act-msg">'+escapeHtml(messageDisplayText(m,'—'))+'</div></div>'
         +'<div class="act-time">'+timeAgo(m.ts)+'</div></div>';
     }).join('');
   } else {
@@ -1218,7 +1230,7 @@ function renderConvList(){
         '</div>'+
 
         '<div class="conv-preview">'+
-          escapeHtml(last.text||last.intId||'—')+
+          escapeHtml(messageDisplayText(last,'—'))+
         '</div>'+
 
       '</div>'+
@@ -1311,7 +1323,7 @@ function renderChat(phone){
       divider='<div class="date-divider"><span>'+formatDate(m.ts)+'</span></div>';
     }
     // Parse media content
-    let bubbleContent = m.text||m.intId||'[message]';
+    let bubbleContent = messageDisplayText(m);
     let mediaHtml = '';
 
       // Normalize stored outgoing media markers
@@ -1393,7 +1405,7 @@ function renderChat(phone){
             '<div style="font-size:11px;color:#128C7E;margin-top:4px">Open / Download document</div>'+
             '</a>';
         }else{
-          bubbleContent='📄 '+escapeHtml(filename);
+          bubbleContent='📄 '+filename;
         }
 
       } else if(bubbleContent.startsWith('[MEDIA:sticker:')){
@@ -1408,12 +1420,12 @@ function renderChat(phone){
         mediaHtml=
           '<img src="'+escapeHtml(src)+'" style="max-width:180px;max-height:180px;display:block">';
       }
-    const mediaTag = m.msgType&&!['text','button','interactive','sent','reply'].includes(m.msgType)&&!bubbleContent.includes('[MEDIA')?
-      '<div style="font-size:11px;opacity:.7;margin-top:2px">📎 '+m.msgType+'</div>':'';
+    const mediaTag = !isUnsupportedMessage(m)&&m.msgType&&!['text','button','interactive','sent','reply'].includes(m.msgType)&&!bubbleContent.includes('[MEDIA')?
+      '<div style="font-size:11px;opacity:.7;margin-top:2px">📎 '+escapeHtml(m.msgType)+'</div>':'';
     return divider+'<div class="msg-row '+(isSent?'out':'in')+'">'
       +'<div class="bubble '+(isSent?'out':'in')+'">'
-      +(isSent?'':m.name?'<div class="bubble-name">'+m.name+'</div>':'')
-      +mediaHtml+bubbleContent
+      +(isSent?'':m.name?'<div class="bubble-name">'+escapeHtml(m.name)+'</div>':'')
+      +mediaHtml+escapeHtml(bubbleContent)
       +mediaTag
       +'<div class="bubble-time">'+timeAgo(m.ts)+'</div>'
       +'</div></div>';

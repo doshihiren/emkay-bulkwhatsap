@@ -5,9 +5,37 @@ const axios = require("axios");
 const XLSX = require("xlsx");
 const FOLDER_ID = "1DPaAmmwe_9BF2y6sukqDeYihLkawrf67";
 const OUT = path.resolve(__dirname, "../uploads/csv");
+const INDEX = path.join(OUT, ".drive-audiences-current.json");
+const SAFE_CSV = /^drive_[a-zA-Z0-9_-]+\.csv$/;
+
+// Only expose files imported from the configured folder on the latest completed refresh.
+function currentAudiences() {
+  try {
+    const data = JSON.parse(fs.readFileSync(INDEX, "utf8"));
+    if (data.folderId !== FOLDER_ID || !Array.isArray(data.files)) throw Error("Invalid audience index");
+    const files = [...new Set(data.files)].filter(name => typeof name === "string" && SAFE_CSV.test(name) && fs.existsSync(path.join(OUT,name)));
+    return {files, syncedAt:data.syncedAt || null, needsRefresh:false};
+  } catch(e) { return {files:[], syncedAt:null, needsRefresh:true}; }
+}
+function publishCurrentAudiences(results) {
+  const files = [...new Set(results.filter(r => r.status === "imported").map(r => r.name))];
+  const temp = INDEX + ".tmp-" + process.pid;
+  fs.writeFileSync(temp, JSON.stringify({folderId:FOLDER_ID, syncedAt:new Date().toISOString(), files}), {mode:0o600});
+  fs.renameSync(temp,INDEX);
+}
 
 module.exports = function registerAudienceSync(app) {
   let busy = false;
+  app.get("/admin/drive-audiences/current", (req,res) => {
+    res.set("Cache-Control","no-store");
+    res.json({ok:true,...currentAudiences()});
+  });
+  app.get("/admin/drive-audiences/current/:name", (req,res) => {
+    const name = req.params.name;
+    if (!currentAudiences().files.includes(name)) return res.status(404).json({error:"Audience is not in the latest Drive refresh. Refresh Drive and select again."});
+    res.set("Cache-Control","no-store");
+    res.sendFile(path.join(OUT,name));
+  });
   app.post("/admin/drive-audiences/refresh", async (req, res) => {
     if (busy) return res.status(409).json({error:"Refresh already running"});
     busy = true;
@@ -27,7 +55,7 @@ module.exports = function registerAudienceSync(app) {
         pageToken = response.data.nextPageToken;
       } while(pageToken);
       fs.mkdirSync(OUT,{recursive:true});
-      for (const file of files.filter(f => /\.(csv|xlsx)$/i.test(f.name))) {
+      for (const file of files.filter(f => /\.(csv|xlsx)$/i.test(f.name) && !["application/vnd.google-apps.folder","application/vnd.google-apps.shortcut"].includes(f.mimeType))) {
         try {
           if (!/^[a-zA-Z0-9_-]+\.(csv|xlsx)$/i.test(file.name)) throw Error("Invalid filename");
           const response = await axios.get("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(file.id),{
@@ -60,7 +88,8 @@ module.exports = function registerAudienceSync(app) {
           results.push({source:file.name,name,contacts:contacts.length,status:"imported"});
         } catch(e) {results.push({source:file.name,status:"error",error:e.message});}
       }
-      res.json({ok:true,results});
+      publishCurrentAudiences(results);
+      res.json({ok:true,results,...currentAudiences()});
     } catch(e) {res.status(502).json({error:e.message});}
     finally {busy=false;}
   });

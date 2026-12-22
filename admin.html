@@ -1085,12 +1085,18 @@ async function refreshDriveAudiences(button) {
 }
 
 async function loadAudienceList(){
+  const sel=document.getElementById('bc-audience');
+  if(!sel) return;
+  sel.replaceChildren(new Option('Loading current Drive audiences...',''));
   try{
-    const r=await fetch('/admin/list-csv?token='+API_TOKEN);
+    const token=new URLSearchParams(location.search).get('token')||decodeURIComponent(API_TOKEN);
+    const r=await fetch('/admin/drive-audiences/current?token='+encodeURIComponent(token),{cache:'no-store'});
     const d=await r.json();
-    const sel=document.getElementById('bc-audience');
-    if(sel) sel.innerHTML='<option value="">-- Saved audiences --</option>'+(d.files||[]).filter(f=>f.startsWith('drive_')).map(f=>'<option value="'+f+'">'+f.replace('.csv','')+'</option>').join('');
-  }catch(e){}
+    if(!r.ok||!d.ok) throw Error(d.error||'Unable to load Drive audiences');
+    const files=Array.isArray(d.files)?d.files:[];
+    sel.replaceChildren(new Option(d.needsRefresh?'-- Refresh Drive first --':files.length?'-- Select Drive audience --':'-- No current Drive files --',''));
+    for(const f of files) sel.add(new Option(f.replace(/^drive_/,'').replace(/\.csv$/i,''),f));
+  }catch(e){sel.replaceChildren(new Option('-- Unable to load; refresh Drive --',''));}
 }
 
 // ── DASHBOARD ──
@@ -1981,7 +1987,9 @@ async function loadAudience(){
   }
 
   try{
-    const r=await fetch('/admin/get-csv/'+encodeURIComponent(name)+'?token='+API_TOKEN);
+    const token=new URLSearchParams(location.search).get('token')||decodeURIComponent(API_TOKEN);
+    const r=await fetch('/admin/drive-audiences/current/'+encodeURIComponent(name)+'?token='+encodeURIComponent(token),{cache:'no-store'});
+    if(!r.ok){let error;try{error=(await r.json()).error;}catch(e){}throw Error(error||'Audience is no longer available. Refresh Drive and select again.');}
     const text=await r.text();
 
     const lines=text

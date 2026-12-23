@@ -1,0 +1,758 @@
+diff --git a/admin.html b/admin.html
+index 829ac29..b6c713e 100644
+--- a/admin.html
++++ b/admin.html
+@@ -662,4 +662,5 @@ Wholesale & Bulk Enquiries Welcome.`)">🤝 Sales Team</button>
+         <div style="display:flex;gap:16px;font-size:12px;margin-top:4px">
+-          <span>✅ <span id="bc-ok">0</span></span>
+-          <span>❌ <span id="bc-err">0</span></span>
++          <span>✅ Accepted: <span id="bc-ok">0</span></span>
++          <span>❌ Rejected: <span id="bc-err">0</span></span>
++          <span>Unknown: <span id="bc-unknown">0</span></span>
+         </div>
+@@ -672,2 +673,24 @@ Wholesale & Bulk Enquiries Welcome.`)">🤝 Sales Team</button>
+     </div>
++    <div class="broadcast-card" id="bc-delivery-card">
++      <div class="broadcast-title">📊 Delivery Report</div>
++      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
++        <select class="form-select" id="bc-delivery-select" style="flex:1;min-width:180px" onchange="loadDeliveryReport()"><option value="">Select a campaign</option></select>
++        <button class="btn btn-navy btn-sm" onclick="loadDeliveryCampaigns()">Refresh</button>
++        <button class="btn btn-green btn-sm" onclick="downloadDeliveryCsv()">Download CSV</button>
++      </div>
++      <div id="bc-delivery-note" style="font-size:12px;color:var(--muted);margin:8px 0">New campaigns are tracked by WhatsApp message ID.</div>
++      <div id="bc-delivery-counts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:12px 0"></div>
++      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
++        <label class="form-label" for="bc-delivery-filter">Show</label>
++        <select class="form-select" id="bc-delivery-filter" style="width:auto" onchange="renderDeliveryRows()">
++          <option value="all">All recipients</option><option value="undelivered">Not delivered / unknown</option><option value="failed">Confirmed failures</option><option value="delivered">Delivered (including read)</option><option value="read">Read</option>
++        </select>
++      </div>
++      <div style="max-height:440px;overflow:auto;margin-top:12px">
++        <table style="width:100%;border-collapse:collapse;font-size:12px;text-align:left">
++          <thead style="position:sticky;top:0;background:#f1f5f9"><tr><th style="padding:8px">Phone / name</th><th style="padding:8px">Status</th><th style="padding:8px">Meta code / reason</th></tr></thead>
++          <tbody id="bc-delivery-rows"></tbody>
++        </table>
++      </div>
++    </div>
+     <div class="broadcast-card">
+@@ -943,2 +966,3 @@ function showPage(id, btn){
+   if(id==='inbox') unreadCount=0, updateUnreadBadge();
++  if(id==='broadcast') loadDeliveryCampaigns();
+ }
+@@ -2125,3 +2149,3 @@ async function loadScheduledBroadcasts(){
+       const when=new Date(j.scheduledAt).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
+-      row.append(document.createTextNode(j.template+" — "+when+" IST — "+j.status+" — "+j.sent+"/"+j.total+" sent"));
++      row.append(document.createTextNode(j.template+" — "+when+" IST — "+j.status+" — "+j.sent+"/"+j.total+" accepted — "+j.failed+" rejected"+(j.unknown?" — "+j.unknown+" unknown":"")));
+       if(j.status==="scheduled"){
+@@ -2140,111 +2164,163 @@ async function loadScheduledBroadcasts(){
+ 
+-async function startBroadcast(){
+-  if(!bcContacts.length) return;
+-
+-  const tpl=document.getElementById('bc-tpl').value;
+-  if(!tpl){
+-    alert('Select a template');
+-    return;
++const deliveryBase='/admin/delivery-campaigns';
++let deliveryRows=[],deliveryLoading=false,broadcastStarting=false;
++function deliveryUrl(suffix=''){
++  const token=new URLSearchParams(location.search).get('token')||decodeURIComponent(API_TOKEN);
++  return deliveryBase+suffix+'?token='+encodeURIComponent(token);
++}
++async function deliveryRequest(suffix='',body){
++  const response=await fetch(deliveryUrl(suffix),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
++  const data=await response.json();
++  if(!response.ok)throw Error(data.error||'Delivery request failed');
++  return data;
++}
++const deliveryLabels={pending:'Not attempted',submitting:'Submitting',unknown:'Unknown outcome',accepted:'Accepted / awaiting status',sent:'Sent / awaiting delivery',delivered:'Delivered',read:'Read',failed:'Failed'};
++async function loadDeliveryCampaigns(preferred){
++  const select=document.getElementById('bc-delivery-select');
++  const note=document.getElementById('bc-delivery-note');
++  try{
++    const {campaigns}=await deliveryRequest();
++    const selected=preferred||select.value;
++    select.replaceChildren(new Option('Select a campaign',''));
++    for(const c of campaigns){
++      const when=new Date(c.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
++      select.add(new Option(c.template+' | '+when+' | '+c.source+' | '+c.total+' recipients',c.id));
++    }
++    select.add(new Option('Earlier webhook history (not campaign-linked)','history'));
++    select.value=selected==='history'||campaigns.some(c=>c.id===selected)?selected:(campaigns[0]?.id||'history');
++    if(select.value)await loadDeliveryReport();
++    else{
++      deliveryRows=[];renderDeliveryRows();
++      document.getElementById('bc-delivery-counts').replaceChildren();
++      note.textContent='No tracked campaigns yet. Reports are available for new broadcasts; older sends lack campaign-linked message IDs.';
++    }
++  }catch(e){note.textContent='Unable to load delivery campaigns: '+e.message;}
++}
++async function loadDeliveryReport(){
++  const id=document.getElementById('bc-delivery-select').value;
++  if(!id){
++    deliveryRows=[];renderDeliveryRows();
++    document.getElementById('bc-delivery-counts').replaceChildren();return;
+   }
+-
+-  const delay=parseInt(document.getElementById('bc-delay').value);
+-  let templateConfig;
++  if(deliveryLoading)return;
++  deliveryLoading=true;
++  const note=document.getElementById('bc-delivery-note');
+   try{
+-    templateConfig=await emkayPrepareTemplateWithMedia(tpl,bcContacts[0]?.name||'Valued Customer');
+-    for(const c of bcContacts)emkayBuildTemplatePayload(tpl,c.phone,c.name||'Valued Customer',templateConfig);
+-  }catch(e){alert('Template configuration error: '+e.message);return}
+-  if(!confirm('Template validated. Send to '+bcContacts.length+' recipients? Test with one recipient first.'))return;
+-
+-  stopBC=false;
+-
+-  document.getElementById('bc-start').style.display='none';
+-  document.getElementById('bc-stop').style.display='inline-flex';
+-  document.getElementById('bc-progress').style.display='block';
+-  document.getElementById('bc-ok').textContent='0';
+-  document.getElementById('bc-err').textContent='0';
+-
+-  let ok=0,err=0;
+-
+-  for(let i=0;i<bcContacts.length;i++){
+-
+-    if(stopBC) break;
+-
+-    const c=bcContacts[i];
+-
+-    document.getElementById('bc-progress-txt').textContent=
+-      'Sending '+(i+1)+' of '+bcContacts.length+'...';
+-
+-    document.getElementById('bc-progress-fill').style.width=
+-      ((i+1)/bcContacts.length*100)+'%';
+-
+-    try{
+-
+-      const payload=emkayBuildTemplatePayload(tpl,c.phone,c.name||'Valued Customer',templateConfig);
+-      let d;
+-      try{d=await emkayPostTemplate(payload)}catch(sendError){d={error:{message:sendError.message}}}
++    const data=await deliveryRequest('/'+encodeURIComponent(id));
++    if(document.getElementById('bc-delivery-select').value!==id)return;
++    const c=data.summary;
++    const counts=id==='history'?
++      [['Messages with callbacks',c.total],['Delivered incl. read',c.deliveredTotal],['Read',c.read],['Confirmed failed',c.failed],['Awaiting delivery',c.sent]]:
++      [['Recipients',c.total],['API accepted',c.apiAccepted],['Delivered incl. read',c.deliveredTotal],['Read',c.read],['Confirmed failed',c.failed],['Awaiting delivery',c.accepted+c.sent],['Not attempted',c.pending],['Submitting',c.submitting],['Unknown outcome',c.unknown]];
++    const container=document.getElementById('bc-delivery-counts');
++    container.replaceChildren();
++    for(const [label,value] of counts){
++      const card=document.createElement('div');card.style.cssText='padding:10px;background:#f1f5f9;border-radius:8px';
++      const title=document.createElement('div');title.style.cssText='font-size:11px;color:#53636e';title.textContent=label;
++      const count=document.createElement('strong');count.style.fontSize='21px';count.textContent=value;
++      card.append(title,count);container.append(card);
++    }
++    note.textContent=id==='history'?
++      'Up to 2,000 latest unassigned messages with stored callbacks. May include other messages, not a specific campaign. Messages without callbacks are absent.':
++      'Updated '+new Date().toLocaleTimeString('en-IN')+' • Auto-refresh every 15 seconds. Accepted does not mean delivered. No failure reason is available until Meta rejects or reports failure.';
++    deliveryRows=data.recipients||[];renderDeliveryRows();
++  }catch(e){note.textContent='Delivery report unavailable: '+e.message;}
++  finally{
++    deliveryLoading=false;
++    if(document.getElementById('bc-delivery-select').value!==id && document.getElementById('bc-delivery-select').value)loadDeliveryReport();
++  }
++}
++function renderDeliveryRows(){
++  const filter=document.getElementById('bc-delivery-filter').value;
++  const target=document.getElementById('bc-delivery-rows');
++  target.replaceChildren();
++  const frag=document.createDocumentFragment();
++  for(const r of deliveryRows){
++    if(filter==='undelivered'&&['delivered','read'].includes(r.status))continue;
++    if(filter==='delivered'&&!['delivered','read'].includes(r.status))continue;
++    if(['failed','read'].includes(filter)&&r.status!==filter)continue;
++    const tr=document.createElement('tr');
++    const status=deliveryLabels[r.status]||r.status;
++    const error=[r.error?.code!=null?'Code '+r.error.code:'',r.error?.subcode!=null?'Subcode '+r.error.subcode:'',r.reason].filter(Boolean).join(' — ');
++    for(const v of [r.phone+(r.name?' — '+r.name:''),status,error||'—']){
++      const td=document.createElement('td');td.style.cssText='padding:8px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere;vertical-align:top';td.textContent=v;tr.append(td);
++    }
++    tr.children[1].style.color=r.status==='failed'?'#b91c1c':['delivered','read'].includes(r.status)?'#15803d':'#475569';
++    frag.append(tr);
++  }
++  target.append(frag);
++}
++async function downloadDeliveryCsv(){
++  const id=document.getElementById('bc-delivery-select').value;
++  if(!id)return alert('Select a campaign');
++  try{
++    const response=await fetch(deliveryUrl('/'+encodeURIComponent(id)+'/csv'));
++    if(!response.ok||!(response.headers.get('content-type')||'').includes('text/csv'))throw Error('CSV is unavailable');
++    const url=URL.createObjectURL(await response.blob());
++    const a=document.createElement('a');a.href=url;a.download=id==='history'?'unassigned-webhook-history.csv':'delivery-'+id+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
++  }catch(e){alert(e.message);}
++}
++setInterval(()=>{
++  if(document.getElementById('page-broadcast').style.display!=='none'&&document.getElementById('bc-delivery-select').value)loadDeliveryReport();
++},15000);
+ 
++async function startBroadcast(){
++  if(broadcastStarting||!bcContacts.length)return;
++  const tpl=document.getElementById('bc-tpl').value;
++  if(!tpl)return alert('Select a template');
++  const contacts=bcContacts.map(c=>({phone:String(c.phone),name:c.name||'Valued Customer'}));
++  const delay=Number(document.getElementById('bc-delay').value);
++  broadcastStarting=true;
++  let campaignId='',ok=0,err=0,unknown=0,stopped=false;
++  try{
++    const config=await emkayPrepareTemplateWithMedia(tpl,contacts[0].name);
++    const payloads=contacts.map(c=>emkayBuildTemplatePayload(tpl,c.phone,c.name,config));
++    if(!confirm('Template validated. Send to '+contacts.length+' recipients? Test with one recipient first.'))return;
++    const result=await deliveryRequest('',{template:tpl,recipients:contacts});
++    campaignId=result.id;
++    stopBC=false;
++    document.getElementById('bc-start').style.display='none';
++    document.getElementById('bc-stop').style.display='inline-flex';
++    document.getElementById('bc-progress').style.display='block';
++    for(const id of ['bc-ok','bc-err','bc-unknown'])document.getElementById(id).textContent='0';
++    await loadDeliveryCampaigns(campaignId);
++    for(let i=0;i<contacts.length;i++){
++      if(stopBC){stopped=true;break;}
++      const c=contacts[i];
++      document.getElementById('bc-progress-txt').textContent='Submitting '+(i+1)+' of '+contacts.length+'...';
++      document.getElementById('bc-progress-fill').style.width=(i/contacts.length*100)+'%';
+       const statusEl=document.getElementById('bst-'+c.phone);
+-
+-      if(d.messages){
+-
+-        ok++;
+-
+-        if(statusEl){
+-          statusEl.textContent='✅ sent';
+-          statusEl.style.color='#2e7d32';
+-        }
+-
+-      }else{
+-
+-        err++;
+-
++      try{
++        const result=await deliveryRequest('/'+encodeURIComponent(campaignId)+'/send',{index:i,payload:payloads[i]});
++        if(result.messageId)ok++;
++        else if(result.status==='failed')err++;
++        else unknown++;
+         if(statusEl){
+-          statusEl.textContent='❌ '+(d.error?.message||'failed');
+-          statusEl.style.color='#c62828';
++          statusEl.textContent=result.messageId?'✅ accepted':(result.status==='failed'?'❌ ':'⚠ ')+(result.reason||result.status);
++          statusEl.style.color=result.messageId?'#2e7d32':result.status==='failed'?'#c62828':'#a16207';
+         }
+-
+-        console.error(
+-          'Broadcast error for '+c.phone+':',
+-          JSON.stringify(d,null,2)
+-        );
+-
+-      }
+-
+-    }catch(e){
+-
+-      err++;
+-
+-      const statusEl=document.getElementById('bst-'+c.phone);
+-
+-      if(statusEl){
+-        statusEl.textContent='❌ '+e.message;
+-        statusEl.style.color='#c62828';
++      }catch(e){
++        // Do not retry a request whose result might have been lost.
++        unknown++;stopped=true;
++        if(statusEl)statusEl.textContent='⚠ Outcome unknown — check report';
++        bcLog('Stopped: '+e.message+'. Check report before any resend.','err');
+       }
+-
+-      console.error(
+-        'Broadcast exception for '+c.phone+':',
+-        e
+-      );
+-
++      document.getElementById('bc-ok').textContent=ok;
++      document.getElementById('bc-err').textContent=err;
++      document.getElementById('bc-unknown').textContent=unknown;
++      document.getElementById('bc-progress-fill').style.width=((i+1)/contacts.length*100)+'%';
++      if(stopped)break;
++      if(i<contacts.length-1)await new Promise(r=>setTimeout(r,delay));
+     }
+-
+-    document.getElementById('bc-ok').textContent=ok;
+-    document.getElementById('bc-err').textContent=err;
+-
+-    if(i<bcContacts.length-1){
+-      await new Promise(r=>setTimeout(r,delay));
+-    }
+-
++    const msg=(stopped?'Stopped: ':'Submission finished: ')+ok+' accepted, '+err+' rejected, '+unknown+' unknown. Check Delivery Report for actual delivery.';
++    document.getElementById('bc-progress-txt').textContent=msg;
++    bcLog(msg,err||unknown?'err':'ok');
++  }catch(e){
++    alert('Broadcast could not continue: '+e.message);
++  }finally{
++    broadcastStarting=false;
++    document.getElementById('bc-start').style.display='inline-flex';
++    document.getElementById('bc-stop').style.display='none';
++    if(campaignId)await loadDeliveryCampaigns(campaignId);
+   }
+-
+-  document.getElementById('bc-start').style.display='inline-flex';
+-  document.getElementById('bc-stop').style.display='none';
+-
+-  document.getElementById('bc-progress-txt').textContent=
+-    'Completed: '+ok+' sent, '+err+' failed';
+-
+-  bcLog(
+-    'Broadcast completed: '+ok+' sent, '+err+' failed',
+-    err?'err':'ok'
+-  );
+ }
+diff --git a/index.js b/index.js
+index 4830194..2d66f35 100644
+--- a/index.js
++++ b/index.js
+@@ -22,2 +22,3 @@ console.log('Loaded', Object.keys(contactNames).length, 'contact names');
+ const app = express();
++app.use("/admin/delivery-campaigns", bodyParser.json({limit:"2mb"}));
+ app.use(bodyParser.json());
+@@ -526,3 +527,4 @@ app.post("/webhook", async (req,res) => {
+     // WhatsApp delivery/read/failure callbacks
+-    const statuses=value?.statuses;
++    const statuses=(req.body?.entry || []).flatMap(entry =>
++      (entry.changes || []).flatMap(change => change.value?.statuses || []));
+ 
+@@ -530,2 +532,4 @@ app.post("/webhook", async (req,res) => {
+       saveWhatsAppStatuses(statuses);
++      try { require("./modules/delivery-tracking").getStore().capture(statuses); }
++      catch (e) { console.error("[DELIVERY TRACKING] Webhook:", e.message); }
+       console.log(
+@@ -819,2 +823,4 @@ app.post('/admin/template-media/resolve',async(req,res)=>{
+ 
++require("./modules/delivery-tracking").register(app, {token:TOKEN, phoneId:EMKAY_PHONE_ID, post:axios.post.bind(axios)});
++
+ app.get("/admin/logs", (req,res) => res.json({ messages: msgStore }));
+diff --git a/modules/broadcast-scheduler.js b/modules/broadcast-scheduler.js
+index 14ff744..95f8ecb 100644
+--- a/modules/broadcast-scheduler.js
++++ b/modules/broadcast-scheduler.js
+@@ -5,2 +5,3 @@ const crypto=require("crypto");
+ const axios=require("axios");
++const tracking=require("./delivery-tracking");
+ const {TOKEN}=require("./messaging");
+@@ -18,3 +19,3 @@ function persist(){
+ }
+-function publicJob(j){return {id:j.id,template:j.template,scheduledAt:j.scheduledAt,status:j.status,total:j.recipients.length,sent:j.sent,failed:j.failed,createdAt:j.createdAt,lastError:j.lastError||null};}
++function publicJob(j){return {id:j.id,template:j.template,scheduledAt:j.scheduledAt,status:j.status,total:j.recipients.length,sent:j.sent,failed:j.failed,unknown:j.unknown||0,createdAt:j.createdAt,lastError:j.lastError||null};}
+ function load(){
+@@ -32,2 +33,6 @@ async function processJobs(){
+  try{
++  const db=tracking.getStore();
++  // A paused or previously attempted campaign must never be automatically repeated.
++  if(db.get(job.id))throw Error("Delivery campaign already exists; automatic resend blocked");
++  const campaign=db.create(job.template,job.recipients,"scheduled",job.id);
+   for(let i=0;i<job.recipients.length;i++){
+@@ -43,6 +48,7 @@ async function processJobs(){
+    }
+-   try{
+-    const response=await axios.post("https://graph.facebook.com/v19.0/"+PHONE_ID+"/messages",payload,{headers:{Authorization:"Bearer "+TOKEN,"Content-Type":"application/json"},timeout:30000});
+-    if(response.data?.messages?.length)job.sent++;else job.failed++;
+-   }catch(e){job.failed++;job.lastError=e.response?.data?.error?.message||e.message;}
++   const result=await db.submit(campaign,i,payload,p=>axios.post("https://graph.facebook.com/v19.0/"+PHONE_ID+"/messages",p,{headers:{Authorization:"Bearer "+TOKEN,"Content-Type":"application/json"},timeout:30000}));
++   if(result.messageId)job.sent++;
++   else if(result.status==="failed")job.failed++;
++   else job.unknown=(job.unknown||0)+1;
++   if(result.error)job.lastError=tracking.reason(result);
+    job.nextIndex=i+1;persist();
+diff --git a/modules/delivery-tracking.js b/modules/delivery-tracking.js
+new file mode 100644
+index 0000000..55592ec
+--- /dev/null
++++ b/modules/delivery-tracking.js
+@@ -0,0 +1,278 @@
++"use strict";
++
++const fs = require("fs");
++const path = require("path");
++const crypto = require("crypto");
++
++const STATUS_ORDER = {accepted: 0, sent: 1, failed: 2, delivered: 3, read: 4};
++const ID_PATTERN = /^[0-9a-f-]{36}$/i;
++const MAX_RECIPIENTS = 10000;
++const clean = (value, max = 2000) => String(value ?? "").slice(0, max);
++const errorInfo = error => ({
++  code: error?.code ?? null,
++  subcode: error?.error_subcode ?? null,
++  title: clean(error?.error_user_title || error?.title),
++  message: clean(error?.error_user_msg || error?.message),
++  details: clean(error?.error_data?.details)
++});
++
++function createStore(directory, readStatuses = () => []) {
++  const campaigns = new Map();
++  const byMessage = new Map();
++  const early = new Map();
++  fs.mkdirSync(directory, {recursive: true, mode: 0o700});
++
++  function save(c) {
++    const file = path.join(directory, c.id + ".json");
++    const tmp = file + "." + process.pid + ".tmp";
++    fs.writeFileSync(tmp, JSON.stringify(c), {mode: 0o600});
++    fs.renameSync(tmp, file);
++  }
++
++  function indexMessage(c, i) {
++    const id = c.recipients[i].messageId;
++    if (id) byMessage.set(id, {campaign: c, index: i});
++  }
++
++  for (const name of fs.readdirSync(directory)) {
++    if (!name.endsWith(".json") || !ID_PATTERN.test(name.slice(0, -5))) continue;
++    try {
++      const c = JSON.parse(fs.readFileSync(path.join(directory, name), "utf8"));
++      if (c.id !== name.slice(0, -5) || !Array.isArray(c.recipients)) throw Error("Invalid campaign file");
++      campaigns.set(c.id, c);
++      let changed = false;
++      c.recipients.forEach((r, i) => {
++        indexMessage(c, i);
++        if (r.status === "submitting") {
++          r.status = "unknown";
++          r.error = {message: "Server restarted during submission. Delivery outcome is unknown; do not automatically resend."};
++          changed = true;
++        }
++      });
++      if (changed) save(c);
++    } catch (e) {
++      console.error("[DELIVERY TRACKING] Cannot load campaign", name, e.message);
++    }
++  }
++
++  function create(template, recipients, source = "immediate", id = crypto.randomUUID()) {
++    if (!/^[a-z0-9_]{1,512}$/.test(String(template))) throw Error("Invalid template name");
++    if (!Array.isArray(recipients) || !recipients.length || recipients.length > MAX_RECIPIENTS) throw Error("Invalid recipient count");
++    if (!ID_PATTERN.test(id) || campaigns.has(id)) throw Error("Campaign already exists or invalid ID");
++    const rows = recipients.map(r => {
++      const phone = String(r?.phone || "").replace(/\D/g, "");
++      if (!/^\d{10,15}$/.test(phone)) throw Error("Invalid recipient phone number");
++      return {phone, name: clean(r?.name || "Valued Customer", 150), status: "pending", messageId: null};
++    });
++    const c = {id, template, source, createdAt: new Date().toISOString(), recipients: rows};
++    save(c);
++    campaigns.set(id, c);
++    return c;
++  }
++
++  function applyStatus(record, event) {
++    const next = event.status;
++    if (!Object.prototype.hasOwnProperty.call(STATUS_ORDER, next) || next === "accepted") return false;
++    const currentRank = STATUS_ORDER[record.status] ?? -1;
++    if (STATUS_ORDER[next] < currentRank) return false;
++    const stamp = Number(event.timestamp) || 0;
++    if (next === record.status && (record.webhookTimestamp || 0) >= stamp && (next !== "failed" || record.error)) return false;
++    record.status = next;
++    record.webhookTimestamp = stamp;
++    if (next === "failed") {
++      const err = event.errors?.[0];
++      record.error = err ? errorInfo(err) : {
++        code: event.error_code ?? null, subcode: event.error_subcode ?? null,
++        title: clean(event.error_title), message: clean(event.error_message),
++        details: clean(event.error_details)
++      };
++    } else {
++      delete record.error;
++    }
++    return true;
++  }
++
++  function capture(statuses) {
++    const touched = new Set();
++    for (const event of statuses || []) {
++      const ref = byMessage.get(event.id);
++      if (ref) {
++        if (applyStatus(ref.campaign.recipients[ref.index], event)) touched.add(ref.campaign);
++      } else if (event.id) {
++        // A status may be received before Meta's HTTP response supplies its message ID.
++        const row = early.get(event.id) || {status: "accepted"};
++        if (applyStatus(row, event)) early.set(event.id, row);
++        if (early.size > 5000) early.delete(early.keys().next().value);
++      }
++    }
++    for (const c of touched) save(c);
++  }
++
++  // Recover a webhook that arrived before the send response or during a restart.
++  function reconcile(c) {
++    const lookup = new Map(c.recipients.filter(r => r.messageId).map(r => [r.messageId, r]));
++    if (!lookup.size) return;
++    let changed = false;
++    for (const event of readStatuses()) {
++      const record = lookup.get(event.id);
++      if (record && applyStatus(record, event)) changed = true;
++    }
++    if (changed) save(c);
++  }
++
++  async function submit(c, index, payload, post) {
++    const r = c.recipients[index];
++    if (!r || !Number.isInteger(index)) throw Error("Invalid recipient index");
++    if (r.status !== "pending") throw Error("Recipient has already been attempted; duplicate send blocked");
++    if (payload?.messaging_product !== "whatsapp" || payload?.type !== "template" ||
++        payload?.template?.name !== c.template || String(payload.to) !== r.phone) throw Error("Payload does not match campaign recipient");
++    r.status = "submitting";
++    r.attemptedAt = new Date().toISOString();
++    save(c);
++    try {
++      const response = await post(payload);
++      const id = response?.data?.messages?.[0]?.id;
++      if (id) {
++        r.messageId = String(id);
++        r.status = "accepted";
++        r.acceptedAt = new Date().toISOString();
++        indexMessage(c, index);
++        const callback = early.get(r.messageId);
++        if (callback) {
++          r.status = callback.status;
++          r.webhookTimestamp = callback.webhookTimestamp;
++          if (callback.error) r.error = callback.error;
++          early.delete(r.messageId);
++        }
++      } else {
++        r.status = "unknown";
++        r.error = {message: "Meta returned no message ID. Submission outcome is unknown."};
++      }
++    } catch (e) {
++      // A structured Meta rejection is definitive. Network errors and 5xx replies are not.
++      const meta = e.response?.data?.error;
++      if (meta && e.response.status >= 400 && e.response.status < 500) {
++        r.status = "failed";
++        r.error = errorInfo(meta);
++      } else {
++        r.status = "unknown";
++        r.error = {message: "No confirmed send outcome. Do not automatically resend.", details: clean(meta?.message || e.code || "Request interrupted")};
++      }
++    }
++    save(c);
++    return r;
++  }
++
++  function summary(c) {
++    const counts = {pending: 0, submitting: 0, unknown: 0, accepted: 0, sent: 0, delivered: 0, read: 0, failed: 0};
++    for (const r of c.recipients) counts[r.status]++;
++    return {id: c.id, template: c.template, source: c.source, createdAt: c.createdAt, total: c.recipients.length,
++      apiAccepted: c.recipients.filter(r => r.messageId).length,
++      deliveredTotal: counts.delivered + counts.read, ...counts};
++  }
++
++  function history() {
++    const rows = new Map();
++    for (const event of readStatuses()) {
++      if (!event.id || byMessage.has(event.id)) continue;
++      const r = rows.get(event.id) || {phone: clean(event.phone || event.recipient_id, 30), name: "", messageId: event.id, status: "accepted"};
++      if (applyStatus(r, event)) rows.set(event.id, r);
++    }
++    // Historical callbacks are not a campaign; cap the UI and CSV to the latest 2,000 messages.
++    const recipients = [...rows.values()].sort((a,b) => b.webhookTimestamp-a.webhookTimestamp).slice(0,2000);
++    const c = {id:"history",template:"Earlier webhook history",source:"history",recipients};
++    return c;
++  }
++
++  return {create, history, get: id => campaigns.get(id), list: () => [...campaigns.values()].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(summary),
++    submit, capture, reconcile, summary};
++}
++
++function csvCell(value) {
++  let s = String(value ?? "");
++  if (/^[\s]*[=+\-@]/.test(s) || /^[\t\r\n]/.test(s)) s = "'" + s;
++  return '"' + s.replace(/"/g, '""') + '"';
++}
++
++function reason(r) {
++  const e = r.error || {};
++  const details = [...new Set([e.title, e.message, e.details].filter(Boolean))].join(" — ");
++  if (r.status === "failed") return details || "Meta reported failure without a reason";
++  if (r.status === "unknown") return details || "Submission outcome unknown";
++  if (r.status === "accepted") return "Accepted by Meta; waiting for status callback";
++  if (r.status === "sent") return "Sent by Meta; delivery not yet confirmed";
++  if (r.status === "pending") return "Not attempted";
++  if (r.status === "submitting") return "Submission in progress";
++  return "";
++}
++
++function csvReport(c) {
++  const rows = [["Phone", "Name", "Status", "Meta error code", "Meta error subcode", "Reason", "Message ID", "Attempted at", "Status time (UTC)"]];
++  for (const r of c.recipients) rows.push([r.phone, r.name, r.status, r.error?.code, r.error?.subcode, reason(r), r.messageId, r.attemptedAt,
++    r.webhookTimestamp ? new Date(r.webhookTimestamp * 1000).toISOString() : ""]);
++  return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
++}
++
++let store;
++function getStore() {
++  if (!store) {
++    const data = path.join(__dirname, "..", "data");
++    store = createStore(path.join(data, "delivery-campaigns"), () => {
++      try {
++        const rows = JSON.parse(fs.readFileSync(path.join(data, "broadcast-status.json"), "utf8"));
++        return Array.isArray(rows) ? rows : [];
++      } catch (e) {
++        if (e.code !== "ENOENT") console.error("[DELIVERY TRACKING] Status fallback:", e.message);
++        return [];
++      }
++    });
++  }
++  return store;
++}
++
++function register(app, {token, phoneId, post}) {
++  const db = getStore();
++  const send = payload => post("https://graph.facebook.com/v19.0/" + phoneId + "/messages", payload,
++    {headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"}, timeout: 30000});
++  const base = "/admin/delivery-campaigns";
++  app.get(base, (req,res) => res.json({campaigns: db.list()}));
++  app.post(base, (req,res) => {
++    try {
++      const c = db.create(req.body?.template, req.body?.recipients);
++      res.status(201).json({id: c.id});
++    } catch (e) { res.status(400).json({error: e.message}); }
++  });
++  app.post(base + "/:id/send", async (req,res) => {
++    const c = db.get(req.params.id);
++    if (!c || c.source !== "immediate") return res.status(404).json({error: "Campaign not found"});
++    try {
++      const r = await db.submit(c, req.body?.index, req.body?.payload, send);
++      res.json({status: r.status, messageId: r.messageId, reason: reason(r), error: r.error || null});
++    } catch (e) { res.status(409).json({error: e.message}); }
++  });
++  app.get(base + "/history", (req,res) => {
++    const c = db.history();
++    res.json({summary: {...db.summary(c), apiAccepted: null}, recipients: c.recipients.map(r => ({...r, reason: reason(r)}))});
++  });
++  app.get(base + "/history/csv", (req,res) => {
++    res.set("Content-Type", "text/csv; charset=utf-8");
++    res.set("Content-Disposition", 'attachment; filename="unassigned-webhook-history.csv"');
++    res.send(csvReport(db.history()));
++  });
++  app.get(base + "/:id", (req,res) => {
++    const c = db.get(req.params.id);
++    if (!c) return res.status(404).json({error: "Campaign not found"});
++    db.reconcile(c);
++    res.json({summary: db.summary(c), recipients: c.recipients.map(r => ({...r, reason: reason(r)}))});
++  });
++  app.get(base + "/:id/csv", (req,res) => {
++    const c = db.get(req.params.id);
++    if (!c) return res.status(404).json({error: "Campaign not found"});
++    db.reconcile(c);
++    res.set("Content-Type", "text/csv; charset=utf-8");
++    res.set("Content-Disposition", 'attachment; filename="delivery-' + c.id + '.csv"');
++    res.send(csvReport(c));
++  });
++}
++
++module.exports = {register, getStore, createStore, csvReport, reason};
+diff --git a/tests/delivery-tracking.test.js b/tests/delivery-tracking.test.js
+new file mode 100644
+index 0000000..fa803d2
+--- /dev/null
++++ b/tests/delivery-tracking.test.js
+@@ -0,0 +1,102 @@
++"use strict";
++const {test} = require("node:test");
++const assert = require("node:assert/strict");
++const fs = require("fs");
++const os = require("os");
++const path = require("path");
++const {createStore, csvReport, reason} = require("../modules/delivery-tracking");
++
++const person = {phone:"919000000001",name:"=Test"};
++const payload = {messaging_product:"whatsapp",to:person.phone,type:"template",template:{name:"test_tpl",language:{code:"en"}}};
++const setup = (t, reader) => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(),"emkay-tracking-"));
++  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
++  return {dir, db:createStore(dir, reader)};
++};
++const accept = id => async () => ({data:{messages:[{id}]}});
++const event = (id,status,timestamp,errors) => ({id,status,timestamp,errors});
++
++test("exact message ID, repeated phone in other campaigns, out-of-order/duplicate callbacks and restart persistence",async t=>{
++  const {db,dir}=setup(t);
++  const a=db.create("test_tpl",[person]);
++  const b=db.create("test_tpl",[person],"scheduled");
++  await db.submit(a,0,payload,accept("wamid.a"));
++  await db.submit(b,0,payload,accept("wamid.b"));
++  const read=event("wamid.a","read",30);
++  db.capture([read,event("wamid.a","sent",10),event("wamid.a","delivered",20),read]);
++  assert.equal(db.summary(a).read,1);
++  assert.equal(db.summary(a).deliveredTotal,1);
++  assert.equal(db.summary(b).accepted,1);
++  const reloaded=createStore(dir);
++  assert.equal(reloaded.summary(reloaded.get(a.id)).read,1);
++  assert.equal(reloaded.summary(reloaded.get(b.id)).accepted,1);
++  await assert.rejects(()=>db.submit(a,0,payload,accept("wamid.duplicate")),/duplicate/);
++});
++test("Meta webhook failure exposes the exact code, details and CSV",async t=>{
++  const {db}=setup(t);
++  const c=db.create("test_tpl",[person]);
++  await db.submit(c,0,payload,accept("wamid.c"));
++  db.capture([event("wamid.c","failed",30,[{code:131026,title:"Message undeliverable",error_data:{details:"Example delivery error"}}]),event("wamid.c","sent",10)]);
++  assert.equal(db.summary(c).failed,1);
++  assert.equal(db.summary(c).apiAccepted,1);
++  assert.match(reason(c.recipients[0]),/Example delivery error/);
++  assert.match(csvReport(c),/131026/);
++  assert.match(csvReport(c),/"'=Test"/);
++});
++test("reconcile matches a callback saved before the request returned",async t=>{
++  const {db}=setup(t,()=>[{id:"wamid.early",status:"delivered",timestamp:100}]);
++  const c=db.create("test_tpl",[person]);
++  await db.submit(c,0,payload,accept("wamid.early"));
++  db.reconcile(c);
++  assert.equal(db.summary(c).deliveredTotal,1);
++});
++test("immediate rejection and ambiguous network errors stay distinct",async t=>{
++  const {db}=setup(t);
++  const c=db.create("test_tpl",[person,person,person]);
++  await db.submit(c,0,payload,async()=>{throw {response:{status:400,data:{error:{code:132000,message:"Parameter count mismatch"}}}}});
++  await db.submit(c,1,payload,async()=>{throw {code:"ECONNRESET"}});
++  assert.equal(db.summary(c).failed,1);
++  assert.equal(db.summary(c).unknown,1);
++  assert.equal(db.summary(c).pending,1);
++  assert.equal(c.recipients[0].error.code,132000);
++  assert.match(reason(c.recipients[1]),/Do not automatically resend/);
++});
++test("a submission interrupted by restart cannot be silently retried",async t=>{
++  const {db,dir}=setup(t);
++  const c=db.create("test_tpl",[person]);
++  let finish;
++  const inFlight=db.submit(c,0,payload,()=>new Promise(resolve=>{finish=resolve;}));
++  const reloaded=createStore(dir);
++  assert.equal(reloaded.get(c.id).recipients[0].status,"unknown");
++  await assert.rejects(()=>reloaded.submit(reloaded.get(c.id),0,payload,accept("wamid.repeat")),/duplicate/);
++  finish({data:{messages:[{id:"wamid.original"}]}});
++  await inFlight;
++});
++test("payload and recipient validation happen before provider call",async t=>{
++  const {db}=setup(t);
++  const c=db.create("test_tpl",[person]);
++  await assert.rejects(()=>db.submit(c,0,{...payload,to:"919999999999"},async()=>assert.fail("provider should not be called")),/does not match/);
++  assert.equal(c.recipients[0].status,"pending");
++});
++test("early callback received in-process is recorded durably on acceptance",async t=>{
++  const {db,dir}=setup(t);
++  const c=db.create("test_tpl",[person]);
++  await db.submit(c,0,payload,async()=>{
++    db.capture([event("wamid.early","failed",100,[{code:131026,title:"Undeliverable"}])]);
++    return {data:{messages:[{id:"wamid.early"}]}};
++  });
++  assert.equal(createStore(dir).get(c.id).recipients[0].error.code,131026);
++});
++test("history deduplicates by message ID and excludes tracked campaign IDs",async t=>{
++  const {db}=setup(t,()=>[
++    {id:"wamid.old",phone:person.phone,status:"sent",timestamp:1},
++    {id:"wamid.old",phone:person.phone,status:"failed",timestamp:2,error_code:131026},
++    {id:"wamid.new",phone:person.phone,status:"read",timestamp:3}
++  ]);
++  const c=db.create("test_tpl",[person]);
++  await db.submit(c,0,payload,accept("wamid.new"));
++  const h=db.history();
++  assert.equal(h.recipients.length,1);
++  assert.equal(h.recipients[0].status,"failed");
++  assert.equal(h.recipients[0].error.code,131026);
++});

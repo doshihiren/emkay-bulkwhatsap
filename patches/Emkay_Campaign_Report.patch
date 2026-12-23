@@ -1,0 +1,386 @@
+diff --git a/admin.html b/admin.html
+index b6c713e..fbb2e36 100644
+--- a/admin.html
++++ b/admin.html
+@@ -598,2 +598,6 @@ Wholesale & Bulk Enquiries Welcome.`)">🤝 Sales Team</button>
+       <div class="broadcast-title">📤 Send Broadcast</div>
++      <div class="form-group">
++        <label class="form-label" for="bc-campaign-name">Campaign name (optional)</label>
++        <input class="form-input" id="bc-campaign-name" maxlength="150" placeholder="e.g. MTEX December Collection"/>
++      </div>
+       <div class="form-group">
+@@ -674,3 +678,19 @@ Wholesale & Bulk Enquiries Welcome.`)">🤝 Sales Team</button>
+     <div class="broadcast-card" id="bc-delivery-card">
+-      <div class="broadcast-title">📊 Delivery Report</div>
++      <div class="broadcast-title">📊 Campaign-wise Delivery Reports</div>
++      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
++        <input id="bc-campaign-search" class="form-input" placeholder="Search campaign or template" style="flex:1;min-width:160px" oninput="renderCampaignTable()"/>
++        <select id="bc-campaign-type" class="form-select" style="width:auto" onchange="renderCampaignTable()">
++          <option value="all">All campaigns</option><option value="tracked">Exact tracking</option><option value="legacy">Historical schedules</option>
++        </select>
++        <button class="btn btn-navy btn-sm" onclick="loadDeliveryCampaigns()">Refresh reports</button>
++      </div>
++      <div style="overflow:auto;max-height:360px;margin:8px 0 20px">
++        <table style="width:100%;min-width:860px;border-collapse:collapse;font-size:12px;text-align:left">
++          <thead style="position:sticky;top:0;background:#f1f5f9"><tr>
++            <th style="padding:8px">Campaign / date (IST)</th><th style="padding:8px">Recipients</th><th style="padding:8px">API accepted</th><th style="padding:8px">Delivered incl. read</th><th style="padding:8px">Read</th><th style="padding:8px">Failed</th><th style="padding:8px">Pending / unknown</th><th style="padding:8px">Actions</th>
++          </tr></thead>
++          <tbody id="bc-campaign-table"></tbody>
++        </table>
++      </div>
++      <div class="broadcast-title" id="bc-campaign-detail-title">Recipient Delivery Report</div>
+       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+@@ -2131,3 +2151,3 @@ async function scheduleBroadcast(){
+       method:"POST",headers:{"Content-Type":"application/json"},
+-      body:JSON.stringify({scheduledAt:new Date(timestamp).toISOString(),recipients:bcContacts.map(c=>({phone:c.phone,name:c.name})),templatePayload:payload,delayMs:Math.max(1000,Number(document.getElementById("bc-delay").value))})
++      body:JSON.stringify({name:document.getElementById("bc-campaign-name").value.trim(),scheduledAt:new Date(timestamp).toISOString(),recipients:bcContacts.map(c=>({phone:c.phone,name:c.name})),templatePayload:payload,delayMs:Math.max(1000,Number(document.getElementById("bc-delay").value))})
+     });
+@@ -2137,2 +2157,3 @@ async function scheduleBroadcast(){
+     await loadScheduledBroadcasts();
++    await loadDeliveryCampaigns();
+   }catch(e){alert("Schedule failed: "+e.message);}
+@@ -2165,3 +2186,3 @@ async function loadScheduledBroadcasts(){
+ const deliveryBase='/admin/delivery-campaigns';
+-let deliveryRows=[],deliveryLoading=false,broadcastStarting=false;
++let deliveryRows=[],deliveryCampaigns=[],deliveryLoading=false,broadcastStarting=false,detailIsLegacy=false,campaignRequestSeq=0;
+ function deliveryUrl(suffix=''){
+@@ -2178,2 +2199,3 @@ const deliveryLabels={pending:'Not attempted',submitting:'Submitting',unknown:'U
+ async function loadDeliveryCampaigns(preferred){
++  const seq=++campaignRequestSeq;
+   const select=document.getElementById('bc-delivery-select');
+@@ -2182,2 +2204,5 @@ async function loadDeliveryCampaigns(preferred){
+     const {campaigns}=await deliveryRequest();
++    if(seq!==campaignRequestSeq)return;
++    deliveryCampaigns=campaigns||[];
++    renderCampaignTable();
+     const selected=preferred||select.value;
+@@ -2186,3 +2211,3 @@ async function loadDeliveryCampaigns(preferred){
+       const when=new Date(c.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
+-      select.add(new Option(c.template+' | '+when+' | '+c.source+' | '+c.total+' recipients',c.id));
++      select.add(new Option((c.name||c.template)+' | '+when+' | '+(c.source==='legacy'?'Historical / unverified':c.source)+' | '+c.total+' recipients',c.id));
+     }
+@@ -2198,2 +2223,32 @@ async function loadDeliveryCampaigns(preferred){
+ }
++function renderCampaignTable(){
++  const rows=document.getElementById('bc-campaign-table'), search=document.getElementById('bc-campaign-search').value.trim().toLowerCase(), type=document.getElementById('bc-campaign-type').value;
++  rows.replaceChildren();
++  const frag=document.createDocumentFragment();
++  for(const c of deliveryCampaigns){
++    const legacy=c.source==='legacy';
++    if(type==='legacy'&&!legacy||type==='tracked'&&legacy)continue;
++    if(search&&!((c.name||'')+' '+(c.template||'')).toLowerCase().includes(search))continue;
++    const tr=document.createElement('tr');
++    const name=(c.name||c.template)+' — '+new Date(c.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+(legacy?' | Historical (unverified)':' | '+c.source)+(c.jobStatus?' | '+c.jobStatus:'');
++    const estimate=n=>legacy?'~ '+n:String(n);
++    const pending=c.pending+c.submitting+c.unknown+c.accepted+c.sent;
++    const pct=c.total?((c.deliveredTotal/c.total)*100).toFixed(1)+'%':'—';
++    const values=[name,c.total,c.apiAccepted??'—',estimate(c.deliveredTotal)+' ('+pct+')',estimate(c.read),estimate(c.failed),pending];
++    for(const v of values){
++      const td=document.createElement('td');td.style.cssText='padding:8px;border-bottom:1px solid #e2e8f0;vertical-align:top';td.textContent=v;tr.append(td);
++    }
++    const actions=document.createElement('td');actions.style.cssText='padding:8px;border-bottom:1px solid #e2e8f0;white-space:nowrap';
++    const view=document.createElement('button');view.className='btn btn-navy btn-sm';view.textContent='View';view.onclick=()=>{
++      document.getElementById('bc-delivery-select').value=c.id;loadDeliveryReport();
++      document.getElementById('bc-campaign-detail-title').scrollIntoView({behavior:'smooth',block:'start'});
++    };
++    const csv=document.createElement('button');csv.className='btn btn-green btn-sm';csv.textContent='CSV';csv.style.marginLeft='4px';csv.onclick=()=>downloadDeliveryCsv(c.id);
++    actions.append(view,csv);tr.append(actions);frag.append(tr);
++  }
++  if(!frag.childNodes.length){
++    const tr=document.createElement('tr'), td=document.createElement('td');td.colSpan=8;td.style.padding='12px';td.textContent='No matching campaign records.';tr.append(td);frag.append(tr);
++  }
++  rows.append(frag);
++}
+ async function loadDeliveryReport(){
+@@ -2211,3 +2266,12 @@ async function loadDeliveryReport(){
+     const c=data.summary;
+-    const counts=id==='history'?
++    detailIsLegacy=c.source==='legacy';
++    document.getElementById('bc-campaign-detail-title').textContent=(c.name||c.template||'Recipient Delivery Report')+(detailIsLegacy?' — Historical estimate':' — Recipient Report');
++    document.querySelector('#bc-delivery-filter option[value="failed"]').textContent=detailIsLegacy?'Possible failures':'Confirmed failures';
++    if(id!=='history'){
++      const at=deliveryCampaigns.findIndex(x=>x.id===id);
++      if(at>=0){deliveryCampaigns[at]=c;renderCampaignTable();}
++    }
++    const counts=detailIsLegacy?
++      [['Recipients',c.total],['API accepted (saved total)',c.apiAccepted??'—'],['Possible delivered incl. read',c.deliveredTotal],['Possible read',c.read],['Possible failures',c.failed],['API rejected (saved total)',c.apiRejected??'—'],['Possible sent',c.sent],['Unmatched / unknown',c.unknown],['Not attempted',c.pending]]:
++      id==='history'?
+       [['Messages with callbacks',c.total],['Delivered incl. read',c.deliveredTotal],['Read',c.read],['Confirmed failed',c.failed],['Awaiting delivery',c.sent]]:
+@@ -2222,3 +2286,3 @@ async function loadDeliveryReport(){
+     }
+-    note.textContent=id==='history'?
++    note.textContent=detailIsLegacy?c.warning:id==='history'?
+       'Up to 2,000 latest unassigned messages with stored callbacks. May include other messages, not a specific campaign. Messages without callbacks are absent.':
+@@ -2242,4 +2306,4 @@ function renderDeliveryRows(){
+     const tr=document.createElement('tr');
+-    const status=deliveryLabels[r.status]||r.status;
+-    const error=[r.error?.code!=null?'Code '+r.error.code:'',r.error?.subcode!=null?'Subcode '+r.error.subcode:'',r.reason].filter(Boolean).join(' — ');
++    const status=(detailIsLegacy&&r.confidence==='possible-phone-time-match'?'Possible — ':'')+(deliveryLabels[r.status]||r.status);
++    const error=[r.error?.code!=null?'Code '+r.error.code:'',r.error?.subcode!=null?'Subcode '+r.error.subcode:'',r.reason,r.historicalReason].filter(Boolean).join(' — ');
+     for(const v of [r.phone+(r.name?' — '+r.name:''),status,error||'—']){
+@@ -2252,4 +2316,4 @@ function renderDeliveryRows(){
+ }
+-async function downloadDeliveryCsv(){
+-  const id=document.getElementById('bc-delivery-select').value;
++async function downloadDeliveryCsv(selectedId){
++  const id=selectedId||document.getElementById('bc-delivery-select').value;
+   if(!id)return alert('Select a campaign');
+@@ -2263,3 +2327,3 @@ async function downloadDeliveryCsv(){
+ setInterval(()=>{
+-  if(document.getElementById('page-broadcast').style.display!=='none'&&document.getElementById('bc-delivery-select').value)loadDeliveryReport();
++  if(document.getElementById('page-broadcast').style.display!=='none'&&document.getElementById('bc-delivery-select').value)loadDeliveryCampaigns();
+ },15000);
+@@ -2278,3 +2342,3 @@ async function startBroadcast(){
+     if(!confirm('Template validated. Send to '+contacts.length+' recipients? Test with one recipient first.'))return;
+-    const result=await deliveryRequest('',{template:tpl,recipients:contacts});
++    const result=await deliveryRequest('',{template:tpl,name:document.getElementById('bc-campaign-name').value.trim(),recipients:contacts});
+     campaignId=result.id;
+diff --git a/modules/broadcast-scheduler.js b/modules/broadcast-scheduler.js
+index 95f8ecb..725b462 100644
+--- a/modules/broadcast-scheduler.js
++++ b/modules/broadcast-scheduler.js
+@@ -36,3 +36,3 @@ async function processJobs(){
+   if(db.get(job.id))throw Error("Delivery campaign already exists; automatic resend blocked");
+-  const campaign=db.create(job.template,job.recipients,"scheduled",job.id);
++  const campaign=db.create(job.template,job.recipients,"scheduled",job.id,job.name);
+   for(let i=0;i<job.recipients.length;i++){
+@@ -57,2 +57,3 @@ async function processJobs(){
+   if(job.status!=="cancelled")job.status="completed";
++  job.finishedAt=new Date().toISOString();
+  }catch(e){job.status="paused";job.lastError=e.message;}
+@@ -73,3 +74,3 @@ module.exports=function registerSchedule(app){
+   if(!Number.isInteger(delayMs)||delayMs<1000||delayMs>60000)return res.status(400).json({error:"Delay must be 1-60 seconds"});
+-  const j={id:crypto.randomUUID(),template:b.templatePayload.template.name,templatePayload:b.templatePayload,recipients,scheduledAt:new Date(scheduled).toISOString(),status:"scheduled",createdAt:new Date().toISOString(),sent:0,failed:0,nextIndex:0,delayMs};
++  const j={id:crypto.randomUUID(),name:String(b.name||"").trim().slice(0,150),template:b.templatePayload.template.name,templatePayload:b.templatePayload,recipients,scheduledAt:new Date(scheduled).toISOString(),status:"scheduled",createdAt:new Date().toISOString(),sent:0,failed:0,nextIndex:0,delayMs};
+   jobs.push(j);persist();
+diff --git a/modules/delivery-legacy.js b/modules/delivery-legacy.js
+new file mode 100644
+index 0000000..f8126a3
+--- /dev/null
++++ b/modules/delivery-legacy.js
+@@ -0,0 +1,85 @@
++"use strict";
++
++// Legacy scheduled jobs did not save the message IDs. Only estimate a match
++// when exactly one untracked message fits exactly one job and recipient.
++const norm = phone => String(phone || "").replace(/\D/g, "");
++const rank = {sent:1, failed:2, delivered:3, read:4};
++const count = n => Math.max(0, Math.floor(Number(n) || 0));
++const date = x => Date.parse(x) / 1000;
++
++function legacyCampaigns(jobs, events, isTracked = () => false) {
++  const entries = (Array.isArray(jobs) ? jobs : []).filter(j => j.id && Array.isArray(j.recipients));
++  const windows = entries.map(job => {
++    const neverStarted = ["scheduled","cancelled"].includes(job.status) && !job.startedAt && !count(job.sent) && !count(job.failed);
++    const start = date(job.startedAt || job.scheduledAt);
++    const actualEnd = date(job.finishedAt);
++    const attempts = Math.max(count(job.nextIndex), count(job.sent) + count(job.failed) + count(job.unknown),
++      job.status === "completed" ? job.recipients.length : 1);
++    // Without a saved finish time use a bounded, explicitly estimated window.
++    const end = Number.isFinite(actualEnd) && actualEnd >= start ? actualEnd :
++      start + Math.min(86400, 60 + attempts * (Math.min(60, count(job.delayMs)/1000) + 30));
++    const rows = job.recipients.map(r => ({phone:norm(r.phone), name:String(r.name || ""), status:neverStarted?"pending":"unknown",
++      messageId:null, confidence:neverStarted?"not-attempted":"unmatched",
++      historicalReason:neverStarted?"Campaign was not started":"No uniquely attributable webhook; original individual outcome was not saved."}));
++    const phones = new Map();
++    rows.forEach((r,i) => {const indices = phones.get(r.phone) || []; indices.push(i); phones.set(r.phone,indices);});
++    return {job,neverStarted,start,end,actualEnd,rows,phones};
++  });
++  const byPhone = new Map();
++  for (const w of windows) {
++    if (w.neverStarted || !Number.isFinite(w.start) || !Number.isFinite(w.end)) continue;
++    for (const phone of w.phones.keys()) {
++      const options = byPhone.get(phone) || [];
++      options.push(w); byPhone.set(phone,options);
++    }
++  }
++  const messages = new Map();
++  for (const e of Array.isArray(events) ? events : []) {
++    if (!e.id || isTracked(e.id) || !rank[e.status]) continue;
++    const p = norm(e.phone || e.recipient_id), ts = Number(e.timestamp);
++    if (!p || !Number.isFinite(ts) || ts <= 0 || !byPhone.has(p)) continue;
++    const m = messages.get(e.id) || {id:e.id,phone:p,anchor:Infinity,latest:null,conflict:false};
++    if (m.phone !== p) m.conflict = true;
++    if (e.status === "sent" || e.status === "failed") m.anchor = Math.min(m.anchor,ts);
++    if (!m.latest || rank[e.status] > rank[m.latest.status] ||
++      rank[e.status] === rank[m.latest.status] && ts > Number(m.latest.timestamp)) m.latest = e;
++    messages.set(e.id,m);
++  }
++  const possibilities = new Map();
++  for (const m of messages.values()) {
++    if (m.conflict || !Number.isFinite(m.anchor)) continue;
++    const options = (byPhone.get(m.phone) || []).filter(w => m.anchor >= w.start && m.anchor <= w.end);
++    if (options.length !== 1) continue;
++    const w = options[0], indices = w.phones.get(m.phone);
++    if (indices.length !== 1) continue;
++    const key = w.job.id + ":" + indices[0];
++    const matches = possibilities.get(key) || [];
++    matches.push(m); possibilities.set(key,matches);
++  }
++  return windows.map(w => {
++    const recipients = w.rows.map((r,i) => {
++      const matches = possibilities.get(w.job.id + ":" + i) || [];
++      if (matches.length !== 1) {
++        if (matches.length > 1) r.historicalReason = "Multiple possible WhatsApp messages; campaign match is ambiguous.";
++        return r;
++      }
++      const m = matches[0], e = m.latest, err = e.errors?.[0];
++      return {...r,status:e.status,messageId:m.id,webhookTimestamp:Number(e.timestamp),confidence:"possible-phone-time-match",
++        historicalReason:"Possible match by phone and time only; not verified as this campaign.",
++        error:e.status === "failed" ? {code:err?.code ?? e.error_code ?? null,
++          subcode:err?.error_subcode ?? e.error_subcode ?? null,
++          title:err?.title || e.error_title || "",message:err?.message || e.error_message || "",
++          details:err?.error_data?.details || e.error_details || ""} : undefined};
++    });
++    const j = w.job;
++    return {id:"legacy-" + j.id,template:j.template || "Unknown template",name:j.name || j.campaignName || j.template || "Scheduled campaign",
++      source:"legacy",createdAt:j.startedAt || j.scheduledAt || j.createdAt,jobStatus:j.status,
++      apiAccepted:Number.isFinite(Number(j.sent)) && j.sent != null ? count(j.sent) : null,
++      apiRejected:Number.isFinite(Number(j.failed)) && j.failed != null ? count(j.failed) : null,
++      warning:w.neverStarted?"Scheduled campaign has not started or was cancelled before starting.":
++        "Historical estimate only: phone and bounded send window, not exact message IDs. Other messages may be included; unmatched recipients are unknown. Never use this report to automatically resend.",
++      recipients};
++  });
++}
++
++module.exports = {legacyCampaigns};
+diff --git a/modules/delivery-tracking.js b/modules/delivery-tracking.js
+index 55592ec..fe1d5ec 100644
+--- a/modules/delivery-tracking.js
++++ b/modules/delivery-tracking.js
+@@ -5,2 +5,3 @@ const path = require("path");
+ const crypto = require("crypto");
++const {legacyCampaigns} = require("./delivery-legacy");
+ 
+@@ -18,3 +19,3 @@ const errorInfo = error => ({
+ 
+-function createStore(directory, readStatuses = () => []) {
++function createStore(directory, readStatuses = () => [], readJobs = () => []) {
+   const campaigns = new Map();
+@@ -57,3 +58,3 @@ function createStore(directory, readStatuses = () => []) {
+ 
+-  function create(template, recipients, source = "immediate", id = crypto.randomUUID()) {
++  function create(template, recipients, source = "immediate", id = crypto.randomUUID(), name = "") {
+     if (!/^[a-z0-9_]{1,512}$/.test(String(template))) throw Error("Invalid template name");
+@@ -66,3 +67,3 @@ function createStore(directory, readStatuses = () => []) {
+     });
+-    const c = {id, template, source, createdAt: new Date().toISOString(), recipients: rows};
++    const c = {id, template, name: clean(name, 150).trim() || template, source, createdAt: new Date().toISOString(), recipients: rows};
+     save(c);
+@@ -168,4 +169,6 @@ function createStore(directory, readStatuses = () => []) {
+     for (const r of c.recipients) counts[r.status]++;
+-    return {id: c.id, template: c.template, source: c.source, createdAt: c.createdAt, total: c.recipients.length,
+-      apiAccepted: c.recipients.filter(r => r.messageId).length,
++    return {id: c.id, template: c.template, name: c.name || c.template, source: c.source, createdAt: c.createdAt, total: c.recipients.length,
++      apiAccepted: c.source === "legacy" ? c.apiAccepted : c.recipients.filter(r => r.messageId).length,
++      apiRejected: c.source === "legacy" ? c.apiRejected : c.recipients.filter(r => r.status === "failed" && !r.messageId).length,
++      jobStatus:c.jobStatus || null, warning:c.warning || null,
+       deliveredTotal: counts.delivered + counts.read, ...counts};
+@@ -186,4 +189,12 @@ function createStore(directory, readStatuses = () => []) {
+ 
+-  return {create, history, get: id => campaigns.get(id), list: () => [...campaigns.values()].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(summary),
+-    submit, capture, reconcile, summary};
++  function legacy() {
++    const jobs = readJobs();
++    // Include all jobs when assessing overlapping windows, then exclude exact campaign IDs.
++    return legacyCampaigns(jobs, readStatuses(), id => byMessage.has(id)).filter(c => !campaigns.has(c.id.slice(7)));
++  }
++  function getReport(id) { return campaigns.get(id) || (String(id).startsWith("legacy-") ? legacy().find(c => c.id === id) : undefined); }
++  function list() {
++    return [...campaigns.values(), ...legacy()].sort((a,b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""))).map(summary);
++  }
++  return {create, history, get: id => campaigns.get(id), getReport, list, submit, capture, reconcile, summary};
+ }
+@@ -209,5 +220,5 @@ function reason(r) {
+ function csvReport(c) {
+-  const rows = [["Phone", "Name", "Status", "Meta error code", "Meta error subcode", "Reason", "Message ID", "Attempted at", "Status time (UTC)"]];
++  const rows = [["Phone", "Name", "Status", "Meta error code", "Meta error subcode", "Reason", "Message ID", "Attempted at", "Status time (UTC)", "Campaign", "Confidence", "Historical note"]];
+   for (const r of c.recipients) rows.push([r.phone, r.name, r.status, r.error?.code, r.error?.subcode, reason(r), r.messageId, r.attemptedAt,
+-    r.webhookTimestamp ? new Date(r.webhookTimestamp * 1000).toISOString() : ""]);
++    r.webhookTimestamp ? new Date(r.webhookTimestamp * 1000).toISOString() : "", c.name || c.template, r.confidence || (c.source === "history" ? "unassigned" : "tracked"), r.historicalReason || ""]);
+   return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+@@ -227,2 +238,10 @@ function getStore() {
+       }
++    }, () => {
++      try {
++        const jobs = JSON.parse(fs.readFileSync(path.join(data, "scheduled-broadcasts.json"), "utf8"));
++        return Array.isArray(jobs) ? jobs : [];
++      } catch (e) {
++        if (e.code !== "ENOENT") console.error("[DELIVERY TRACKING] Scheduled history:", e.message);
++        return [];
++      }
+     });
+@@ -240,3 +259,3 @@ function register(app, {token, phoneId, post}) {
+     try {
+-      const c = db.create(req.body?.template, req.body?.recipients);
++      const c = db.create(req.body?.template, req.body?.recipients, "immediate", undefined, req.body?.name);
+       res.status(201).json({id: c.id});
+@@ -262,5 +281,5 @@ function register(app, {token, phoneId, post}) {
+   app.get(base + "/:id", (req,res) => {
+-    const c = db.get(req.params.id);
++    const c = db.getReport(req.params.id);
+     if (!c) return res.status(404).json({error: "Campaign not found"});
+-    db.reconcile(c);
++    if(c.source !== "legacy")db.reconcile(c);
+     res.json({summary: db.summary(c), recipients: c.recipients.map(r => ({...r, reason: reason(r)}))});
+@@ -268,5 +287,5 @@ function register(app, {token, phoneId, post}) {
+   app.get(base + "/:id/csv", (req,res) => {
+-    const c = db.get(req.params.id);
++    const c = db.getReport(req.params.id);
+     if (!c) return res.status(404).json({error: "Campaign not found"});
+-    db.reconcile(c);
++    if(c.source !== "legacy")db.reconcile(c);
+     res.set("Content-Type", "text/csv; charset=utf-8");
+diff --git a/tests/delivery-legacy.test.js b/tests/delivery-legacy.test.js
+new file mode 100644
+index 0000000..5a2175d
+--- /dev/null
++++ b/tests/delivery-legacy.test.js
+@@ -0,0 +1,47 @@
++"use strict";
++const {test} = require("node:test");
++const assert = require("node:assert/strict");
++const fs = require("fs");
++const path = require("path");
++const os = require("os");
++const {legacyCampaigns} = require("../modules/delivery-legacy");
++const {createStore,csvReport} = require("../modules/delivery-tracking");
++const start = 1798000000;
++const time = n => new Date((start+n)*1000).toISOString();
++const contact = {phone:"919000000001",name:"Test"};
++const job = (id, options={}) => ({id,template:"template_a",status:"completed",startedAt:time(0),finishedAt:time(120),sent:1,failed:0,recipients:[contact],...options});
++const event = (id,status,t,extra={}) => ({id,phone:contact.phone,status,timestamp:start+t,...extra});
++test("historical callback is a possible match and retains Meta failure reason",()=>{
++  const [c] = legacyCampaigns([job("old")],[event("old-id","sent",20),event("old-id","failed",150,{error_code:131026,error_details:"Example failure"})]);
++  assert.equal(c.recipients[0].status,"failed");
++  assert.equal(c.recipients[0].error.code,131026);
++  assert.equal(c.recipients[0].confidence,"possible-phone-time-match");
++  assert.match(csvReport(c),/possible-phone-time-match/);
++  assert.match(csvReport(c),/Example failure/);
++});
++test("historical result is unknown if no anchored callback or callback started outside the window",()=>{
++  const [c] = legacyCampaigns([job("old")],[event("outside","sent",121),event("no-anchor","delivered",20)]);
++  assert.equal(c.recipients[0].status,"unknown");
++});
++test("overlapping campaigns, repeated phone and multiple possible IDs are not guessed",()=>{
++  const [a,b] = legacyCampaigns([job("old"),job("other")],[event("x","sent",10)]);
++  assert.equal(a.recipients[0].status,"unknown");
++  assert.equal(b.recipients[0].status,"unknown");
++  const [c] = legacyCampaigns([job("repeat",{recipients:[contact,contact]})],[event("x","sent",10)]);
++  assert.ok(c.recipients.every(r=>r.status==="unknown"));
++  const [d] = legacyCampaigns([job("multi")],[event("x","sent",10),event("y","sent",20)]);
++  assert.equal(d.recipients[0].status,"unknown");
++});
++test("exactly tracked messages and campaigns are excluded; unsent schedules are not attempted",async t=>{
++  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"campaign-history-"));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
++  const exactId="11111111-1111-4111-8111-111111111111";
++  const jobs=[job(exactId),job("old",{startedAt:time(1000),finishedAt:time(1200)}),job("future",{status:"scheduled",startedAt:undefined,finishedAt:undefined,scheduledAt:time(2400),sent:0})];
++  const db=createStore(dir,()=>[event("live","sent",1010),event("historical","sent",1020)],()=>jobs);
++  const c=db.create("template_a",[contact],"scheduled",exactId,"Named campaign");
++  await db.submit(c,0,{messaging_product:"whatsapp",to:contact.phone,type:"template",template:{name:"template_a"}},async()=>({data:{messages:[{id:"live"}]}}));
++  const all=db.list();
++  assert.equal(all.length,3);
++  assert.equal(all.find(x=>x.id===exactId).name,"Named campaign");
++  assert.equal(db.getReport("legacy-old").recipients[0].messageId,"historical");
++  assert.equal(db.getReport("legacy-future").recipients[0].status,"pending");
++});
